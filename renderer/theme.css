@@ -1,0 +1,356 @@
+/* 共享主题样式：frost（毛玻璃，默认）与 liquid（液态玻璃 / 沉浸光感）。
+   页面自身的 CSS 负责布局与 frost 观感；这里只接管主题色变量与 liquid 的表面效果。 */
+
+:root {
+  --accent: #0A59F7;
+  --accent-rgb: 10, 89, 247;
+  --accent-soft: rgba(10, 89, 247, .14);
+  --accent-line: rgba(10, 89, 247, .45);
+  --glow: .6;
+  /* 通知卡片 16px、控件 12px、胶囊全圆（与通知设计资源一致） */
+  --card-r: 16px;
+  --ctl-r: 12px;
+  --pill-r: 999px;
+  --motion: 1;      /* 动画速率倍率，>1 更快 */
+  --mscale: 1;      /* 时长的等比系数 = 1 / --motion */
+}
+
+/* ---------- 液态玻璃 / 沉浸光感 ----------
+   不用扫光动画：高光中心跟随鼠标（--mx/--my），模拟光源在玻璃上移动；
+   更强的 blur/saturate + 内侧 rim 高光营造厚玻璃；
+   clip-path 圆角裁剪，杜绝 backdrop-filter 的矩形 backdrop root 溢出。 */
+body[data-style="liquid"] {
+  --ink: #eef2f8;
+  --ink-2: #b6c0d0;
+  --line: rgba(255, 255, 255, .16);
+}
+
+/* 表面只画在卡片上；竖条/面板窗口的 #root 是整窗容器，画上去就是一整块遮罩。
+   只有设置窗口以 #root 当表面（body[data-surface="root"]）。 */
+body[data-style="liquid"] #card,
+body[data-style="liquid"][data-surface="root"] #root {
+  backdrop-filter: blur(30px) saturate(200%) brightness(1.08);
+  -webkit-backdrop-filter: blur(30px) saturate(200%) brightness(1.08);
+  border: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .55),
+    inset 0 0 0 1px rgba(255, 255, 255, .28),
+    inset 0 -1px 0 rgba(var(--accent-rgb), .30);
+  clip-path: inset(0 round var(--clipr, var(--card-r, 20px)));
+}
+
+/* 静态渐变只在主题色变化时重绘；跟随鼠标的高光拆成独立合成层，
+   用 transform 平移即可，不再每帧重算整块 backdrop + 5 层渐变。 */
+body[data-style="liquid"] #card {
+  background:
+    radial-gradient(120% 90% at 16% -10%, rgba(255, 255, 255, .26), rgba(255, 255, 255, 0) 55%),
+    radial-gradient(95% 80% at 88% 112%, rgba(var(--accent-rgb), calc(.26 * var(--glow))), rgba(var(--accent-rgb), 0) 62%),
+    linear-gradient(158deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, .05) 46%, rgba(var(--accent-rgb), .10)),
+    linear-gradient(180deg, rgba(14, 18, 30, .55), rgba(10, 14, 26, .62));
+}
+
+/* 设置窗口以整屏 #root 当玻璃表面：高光跟着指针扫过整块背景会忽明忽暗，
+   这里保留一个固定光源，不跟随鼠标。 */
+body[data-style="liquid"][data-surface="root"] #root {
+  --mx: 50%;
+  --my: -10%;
+  background:
+    radial-gradient(240px 170px at var(--mx) var(--my), rgba(255, 255, 255, .38), rgba(255, 255, 255, 0) 62%),
+    radial-gradient(120% 90% at 16% -10%, rgba(255, 255, 255, .26), rgba(255, 255, 255, 0) 55%),
+    radial-gradient(95% 80% at 88% 112%, rgba(var(--accent-rgb), calc(.26 * var(--glow))), rgba(var(--accent-rgb), 0) 62%),
+    linear-gradient(158deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, .05) 46%, rgba(var(--accent-rgb), .10)),
+    linear-gradient(180deg, rgba(14, 18, 30, .55), rgba(10, 14, 26, .62));
+}
+
+/* 高光层默认藏在卡片外；theme.js 只改两个 transform 变量 */
+body[data-style="liquid"] #card::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 0;
+  width: 240px; height: 170px;
+  background: radial-gradient(closest-side, rgba(255, 255, 255, .38), rgba(255, 255, 255, 0));
+  transform: translate3d(var(--gx, -999px), var(--gy, -999px), 0);
+  will-change: transform;
+  pointer-events: none;
+  z-index: 0;
+}
+body[data-style="liquid"] #content,
+body[data-style="liquid"] #menu,
+body[data-style="liquid"] #head,
+body[data-style="liquid"] #scroll { z-index: 1; }
+/* 收起的细条、低画质档不需要光源，整层不画 */
+body[data-style="liquid"][data-mode="idle"] #card::before,
+body[data-quality="low"] #card::before { display: none; }
+body[data-style="liquid"] #card { --clipr: var(--card-r, 20px); }
+body[data-style="liquid"][data-surface="root"] #root { --clipr: 0px; }
+body[data-style="liquid"][data-mode="menu"] #card { --clipr: 16px; }
+
+/* 液态下收起的竖条：主题色光柱 + 圆角裁剪 */
+body[data-style="liquid"][data-mode="idle"] #card {
+  --clipr: 7px;
+  background:
+    radial-gradient(140% 60% at 50% 0%, rgba(255, 255, 255, .6), rgba(255, 255, 255, 0) 70%),
+    linear-gradient(180deg, rgba(255, 255, 255, .4), rgba(var(--accent-rgb), .26));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .7),
+    inset 0 0 0 1px rgba(255, 255, 255, .3);
+}
+body[data-style="liquid"][data-mode="idle"] #card::after {
+  background: linear-gradient(180deg, rgba(255, 255, 255, .95), rgb(var(--accent-rgb)));
+}
+/* 贴上/下边：条转成横的，光柱跟着横过来 */
+body[data-style="liquid"][data-mode="idle"][data-dock="top"] #card::after,
+body[data-style="liquid"][data-mode="idle"][data-dock="bottom"] #card::after {
+  background: linear-gradient(90deg, rgba(255, 255, 255, .95), rgb(var(--accent-rgb)));
+}
+/* 小球：整圆裁剪 + 一圈主题色，浮起来时有实体感 */
+body[data-style="liquid"][data-mode="ball"] #card {
+  --clipr: 50%;
+  background:
+    radial-gradient(120% 100% at 30% 12%, rgba(255, 255, 255, .55), rgba(255, 255, 255, 0) 62%),
+    radial-gradient(90% 80% at 70% 100%, rgba(var(--accent-rgb), .55), rgba(var(--accent-rgb), 0) 70%),
+    linear-gradient(180deg, rgba(20, 26, 40, .52), rgba(10, 14, 26, .64));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6), inset 0 0 0 1px rgba(255, 255, 255, .3);
+}
+body[data-style="liquid"] #card::after {
+  background: linear-gradient(180deg, rgb(var(--accent-rgb)), rgba(var(--accent-rgb), .8));
+}
+body[data-style="liquid"][data-mode="ball"] #card::after {
+  background: rgb(var(--accent-rgb));
+  box-shadow: 0 0 10px rgba(var(--accent-rgb), .8);
+}
+
+/* 液态下的按钮/标签跟随主题色 */
+body[data-style="liquid"] .btn.primary,
+body[data-style="liquid"] .item.active {
+  background: linear-gradient(160deg, rgba(var(--accent-rgb), .95), rgba(var(--accent-rgb), .72));
+  border-color: rgba(var(--accent-rgb), .8);
+  color: var(--on-accent, #fff);
+  box-shadow: 0 0 calc(14px * var(--glow)) rgba(var(--accent-rgb), calc(.45 * var(--glow))),
+              inset 0 1px 0 rgba(255, 255, 255, .4);
+}
+body[data-style="liquid"] .line .tag {
+  background: transparent;
+}
+body[data-style="liquid"] #band { color: #fff; background: rgb(var(--accent-rgb)); }
+
+/* 临时脏区在液态玻璃下也换成深色卡片，和展开卡片是同一套材质 */
+body[data-style="liquid"] .pile-body {
+  background:
+    radial-gradient(120% 90% at 16% -10%, rgba(255, 255, 255, .20), rgba(255, 255, 255, 0) 55%),
+    linear-gradient(158deg, rgba(255, 255, 255, .14), rgba(255, 255, 255, .05) 46%, rgba(var(--accent-rgb), .10)),
+    linear-gradient(180deg, rgba(14, 18, 30, .58), rgba(10, 14, 26, .66));
+  border-color: rgba(255, 255, 255, .2);
+}
+body[data-style="liquid"] .pile-ghost { background: rgba(24, 30, 44, .55); border-color: rgba(255,255,255,.14); }
+body[data-style="liquid"] .pile-name,
+body[data-style="liquid"] .pile-s,
+body[data-style="liquid"] .pile-time { color: var(--ink-2); }
+body[data-style="liquid"] .pile-t { color: var(--ink); }
+body[data-style="liquid"] .pile-item + .pile-item { border-top-color: rgba(255,255,255,.1); }
+body[data-style="liquid"] .pile-x { color: rgba(255,255,255,.45); }
+
+/* 液态下的次级文字与分隔线 */
+body[data-style="liquid"] .kv b,
+body[data-style="liquid"] .row label,
+body[data-style="liquid"] .note,
+body[data-style="liquid"] #sub,
+body[data-style="liquid"] .desc,
+body[data-style="liquid"] #stamp,
+body[data-style="liquid"] .line .tag { color: var(--ink-2); }
+body[data-style="liquid"] .line + .line { border-top-color: rgba(255,255,255,.12); }
+body[data-style="liquid"] .line .txt { color: var(--ink); }
+body[data-style="liquid"] .line.quote .txt { color: #d7deea; }
+body[data-style="liquid"] .line.weather .txt,
+body[data-style="liquid"] .line.hot .txt { color: #c4cddc; }
+body[data-style="liquid"] .btn { background: rgba(255,255,255,.14); color: var(--ink); border-color: rgba(255,255,255,.22); }
+body[data-style="liquid"] .btn:hover { background: rgba(255,255,255,.24); }
+body[data-style="liquid"] .btn.ghost { background: transparent; }
+body[data-style="liquid"] input[type=text],
+body[data-style="liquid"] input[type=number] { color: #1c2027; }
+body[data-style="liquid"] .seg { background: rgba(255,255,255,.10); }
+body[data-style="liquid"] .seg-btn { color: var(--ink-2); }
+body[data-style="liquid"] .seg-btn.on { color: #fff; }
+body[data-style="liquid"] #menu .row { border-bottom-color: rgba(255,255,255,.14); }
+body[data-style="liquid"] .row .val { color: var(--ink); }
+
+/* 鼠标光源追踪由 theme.js 写入 --mx/--my；无自动动画，天然符合 reduced-motion */
+
+/* ---------- 帧率与自适应降级 ---------- */
+
+/* 展开过程中必须关模糊：theme.css 后加载会盖掉 bar.css 的 .animating 规则，
+   这里用更高优先级确保生长期间不做每帧 backdrop 重算（帧率关键）。 */
+body.animating #card {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+
+/* ---------- 动效曲线（HarmonyOS 风格，统一在这里给） ----------
+   之前 5 个文件里散着 7 条互不一致的曲线，展开/收起的手感各说各话。
+   现在收敛成四条：
+     standard —— 对称的标准曲线，用于颜色、透明度、位移、圆角
+     out      —— 减速曲线：出现/展开，起手快、收尾柔，观感最"跟手"
+     in       —— 加速曲线：收起/消失，起手缓、收尾快，不拖泥带水
+     spring   —— 弹性：只给小块元素（脏区、悬浮球、选中态），幅度收窄到 1.2
+   注意：卡片 width/height 不能用回弹曲线——窗口比卡片小，过冲会被裁掉，
+   旧版 1.56 的回弹在展开中段会被窗口边缘切出一条直边。 */
+:root {
+  --ease-standard: cubic-bezier(.2, 0, .2, 1);
+  /* 出现/展开：起手快、收尾极慢，260ms 这个时长下也不会显得"窜" */
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  /* 收起/消失：先缓后快，收得利落 */
+  --ease-in: cubic-bezier(.4, 0, .8, .3);
+  --spring: cubic-bezier(.22, 1.2, .36, 1);
+}
+
+/* 低性能降级：无 backdrop-filter、弱阴影、鼠标光源关闭、曲线收敛不弹 */
+body[data-quality="low"] { --spring: var(--ease-standard); }
+body[data-quality="low"] #card,
+body[data-quality="low"][data-surface="root"] #root {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22);
+}
+body[data-quality="low"][data-style="liquid"] #card,
+body[data-quality="low"][data-style="liquid"][data-surface="root"] #root {
+  background:
+    linear-gradient(158deg, rgba(255, 255, 255, .14), rgba(255, 255, 255, .05) 46%, rgba(var(--accent-rgb), .10)),
+    linear-gradient(180deg, rgba(14, 18, 30, .72), rgba(10, 14, 26, .78));
+}
+body[data-quality="low"][data-style="frost"] #card,
+body[data-quality="low"][data-style="frost"][data-surface="root"] #root {
+  background: linear-gradient(180deg, rgba(255, 255, 255, .82), rgba(255, 255, 255, .66));
+}
+body[data-quality="low"] #band { animation: none; }
+
+/* ========================================================================
+   暗黑模式 + 自定义主题（背景色 / 毛玻璃透明度）
+   由 theme.js 依据 ui.theme / ui.opacity / ui.bgColor 写入 CSS 变量与
+   body[data-theme] 属性。这里只声明「暗黑」与「自定义背景」两套覆盖。
+   ======================================================================== */
+
+/* 背景不透明度：毛玻璃的透明感由 rgba 的 alpha 控制，1% 粒度。
+   --glass-alpha: 0..1，对应 ui.opacity 0..100。 */
+:root {
+  --glass-alpha: .5;
+  --glass-bg: 255, 255, 255;   /* 自定义背景色（RGB 分量），空则用默认白 */
+}
+
+/* 暗黑模式：把 frost 的浅色变量与硬编码深色字全部翻成深底浅字。
+   liquid 深底本身已是暗色，此处主要覆盖 frost；两者共用一套暗色 ink。 */
+body[data-theme="dark"] {
+  --ink: #e8ecf3;
+  --ink-2: #a6b0c0;
+  --ink-3: #7c8796;
+  --line: rgba(255, 255, 255, .12);
+}
+
+/* 暗黑下 frost 的玻璃底与边框：由白玻璃转深玻璃 */
+body[data-theme="dark"][data-style="frost"] #card,
+body[data-theme="dark"][data-style="frost"] .pile-body {
+  background: linear-gradient(180deg,
+      rgba(var(--glass-bg), calc(var(--glass-alpha) * 1.0)),
+      rgba(var(--glass-bg), calc(var(--glass-alpha) * .62)));
+  border-color: rgba(255, 255, 255, .16);
+  box-shadow: 0 2px 7px rgba(0,0,0,.35), 0 14px 34px rgba(0,0,0,.28),
+              inset 0 0 0 1px rgba(255,255,255,.08);
+}
+body[data-theme="dark"][data-style="frost"] #card {
+  backdrop-filter: blur(28px) saturate(150%);
+  -webkit-backdrop-filter: blur(28px) saturate(150%);
+}
+body[data-theme="dark"][data-style="frost"] #card::after { opacity: .85; }
+body[data-theme="dark"][data-style="frost"] .pile-ghost {
+  background: rgba(var(--glass-bg), calc(var(--glass-alpha) * .5));
+  border-color: rgba(255,255,255,.12);
+}
+body[data-theme="dark"][data-style="frost"] .pile-ghost.g2 {
+  background: rgba(var(--glass-bg), calc(var(--glass-alpha) * .36));
+}
+
+/* 暗黑下收起态的细条/小球 */
+body[data-theme="dark"][data-style="frost"] #card[data-mode] { /* noop 占位，具体见下 */ }
+body[data-theme="dark"][data-mode="idle"] #card {
+  background: linear-gradient(180deg,
+      rgba(var(--glass-bg), calc(var(--glass-alpha) * 1.4)),
+      rgba(var(--glass-bg), calc(var(--glass-alpha) * .8)));
+  border-color: rgba(255,255,255,.22);
+}
+body[data-theme="dark"][data-mode="ball"] #card {
+  background: radial-gradient(120% 120% at 32% 18%,
+      rgba(var(--glass-bg), calc(var(--glass-alpha) * 1.6)),
+      rgba(var(--glass-bg), calc(var(--glass-alpha) * 1.0)) 62%,
+      rgba(var(--glass-bg), calc(var(--glass-alpha) * .8)));
+}
+
+/* 暗黑下的文字：frost 里硬编码的 rgba(0,0,0,...) 统一翻成浅色 */
+body[data-theme="dark"] #title,
+body[data-theme="dark"] .app-name,
+body[data-theme="dark"] #nbody,
+body[data-theme="dark"] .line .txt,
+body[data-theme="dark"] .line.quote .txt,
+body[data-theme="dark"] .line.weather .txt,
+body[data-theme="dark"] .line.hot .txt,
+body[data-theme="dark"] .pile-t,
+body[data-theme="dark"] .pile-s,
+body[data-theme="dark"] .row .val,
+body[data-theme="dark"] .pl-track { color: var(--ink); }
+body[data-theme="dark"] .app-sub,
+body[data-theme="dark"] #stamp,
+body[data-theme="dark"] .line .tag,
+body[data-theme="dark"] .row label,
+body[data-theme="dark"] .pile-name,
+body[data-theme="dark"] .pile-time,
+body[data-theme="dark"] .pl-artist,
+body[data-theme="dark"] .pl-times,
+body[data-theme="dark"] .pl-vnum,
+body[data-theme="dark"] .pl-hint { color: var(--ink-2); }
+body[data-theme="dark"] #rows { color: rgba(232,236,243,.82); }
+body[data-theme="dark"] .app-name { color: rgba(232,236,243,.72); }
+body[data-theme="dark"] .app-sub.warn,
+body[data-theme="dark"] .pl-hint.err { color: #f0a04b; }
+
+/* 暗黑下的按钮 / 轨道 */
+body[data-theme="dark"] .btn { background: rgba(255,255,255,.10); color: var(--ink); }
+body[data-theme="dark"] .btn:hover { background: rgba(255,255,255,.18); }
+body[data-theme="dark"] .btn.ghost { background: transparent; color: rgba(232,236,243,.6); }
+body[data-theme="dark"] .btn.ghost:hover { background: rgba(255,255,255,.1); }
+body[data-theme="dark"] .pl-btn { background: rgba(255,255,255,.10); color: var(--ink); }
+body[data-theme="dark"] .pl-btn:hover:not(:disabled) { background: rgba(255,255,255,.18); }
+body[data-theme="dark"] .pl-small { background: transparent; }
+body[data-theme="dark"] .pl-trackbar,
+body[data-theme="dark"] .pl-vbar { background: rgba(255,255,255,.16); }
+body[data-theme="dark"] .pl-thumb,
+body[data-theme="dark"] .pl-vthumb { background: #eef3ff; }
+body[data-theme="dark"] #countdown { background: rgba(255,255,255,.1); }
+body[data-theme="dark"] .pile-item + .pile-item { border-top-color: rgba(255,255,255,.08); }
+body[data-theme="dark"] .pile-x { color: rgba(232,236,243,.4); }
+body[data-theme="dark"] .pile-x:hover { background: rgba(255,255,255,.1); color: rgba(232,236,243,.7); }
+body[data-theme="dark"] #player.empty .pl-app { background: rgba(255,255,255,.1); color: var(--ink-2); }
+
+/* 暗黑下免打扰的收起态：灰玻璃换成深灰 */
+body[data-theme="dark"][data-dnd="1"][data-mode="idle"] #card {
+  background: linear-gradient(180deg,
+      rgba(58,62,72, calc(var(--glass-alpha) * 1.4)),
+      rgba(40,44,54, calc(var(--glass-alpha) * .8)));
+}
+
+/* ---- 面板（panel）暗黑 ---- */
+body[data-theme="dark"] #card {
+  /* panel 的 #card 也用同一套变量；panel.css 里 --glass/--glass-2 会被下面覆盖 */
+}
+body[data-theme="dark"] .metric,
+body[data-theme="dark"] .alert,
+body[data-theme="dark"] .hour { background: rgba(255,255,255,.07); border-color: rgba(255,255,255,.12); }
+body[data-theme="dark"] .hour.rain { border-color: rgba(120,160,255,.45); background: rgba(40,70,140,.35); }
+body[data-theme="dark"] .link { color: #7fa8ff; }
+
+/* ---- 设置窗口（settings）暗黑：整屏浅底翻深底 ---- */
+body[data-theme="dark"][data-surface="root"] #root {
+  background: linear-gradient(180deg, #171b24, #10131a);
+}
+body[data-theme="dark"] .kv b,
+body[data-theme="dark"] .row label,
+body[data-theme="dark"] .note,
+body[data-theme="dark"] .hint { color: var(--ink-2); }

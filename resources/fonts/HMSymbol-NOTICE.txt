@@ -1,0 +1,14 @@
+HarmonyOS Symbol —— 图标字体（HMSymbolVF.ttf）
+================================================
+
+来源：HarmonyOS 主题图标库 / HarmonyOS Symbol
+      https://developer.huawei.com/consumer/cn/design/harmonyos-symbol/
+
+字形名与码位对照（name -> codepoint）取自 hm_symbol 项目（MIT）：
+      https://github.com/runoob-coder/hm_symbol_flutter
+
+用途：NoSense 的按钮与左侧菜单图标。码位映射写在 renderer/icons.js，
+      渲染时按 <i class="sym"> 的字体族取字形，颜色/大小跟随 CSS。
+
+说明：图标字体本身的著作权归华为所有，使用请遵循官方《HarmonyOS 系统图标》
+      设计规范；此处仅为随包分发的便利副本，不改变上述授权。

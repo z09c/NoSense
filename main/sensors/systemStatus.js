@@ -12,7 +12,6 @@ var fs = require('fs');
 var os = require('os');
 var path = require('path');
 var EventEmitter = require('events').EventEmitter;
-var pexec = require('../util/pexec');
 var fsx = require('../util/fsx');
 
 var IGNORE_NAMES = /(^~\$|\.tmp$|\.crdownload$|\.part$|^Thumbs\.db$|^desktop\.ini$|^\.DS_Store$)/i;
@@ -22,13 +21,16 @@ function SystemStatus(deps) {
   EventEmitter.call(this);
   this.store = deps.store;
   this.log = deps.log;
-  this.psDir = deps.psDir;
+  this.worker = deps.worker;
   this.app = deps.app;
   this.powerMonitor = deps.powerMonitor;
   this.watchers = [];
-  this.pending = {};
+  this.watchedDirs = [];       // 本轮实际监听的目录，对账要按全量来
+  this.dirty = {};             // 这一轮有事件的目录
+  this.dirState = {};          // 目录现状快照，用来对账出新增/消失/变样
   this.flushTimer = null;
-  this.recent = [];           // 近期消失/出现的文件名，用于判断移动 vs 删除
+  this.hushMap = {};           // 撤销动作自己造成的变动，路径 -> 静音到什么时候
+  this.undo = deps.undo || null;   // 由 main.js 注入，负责影子备份和执行撤销
   this.usbSnapshot = null;
   this.usbFirstRun = true;
   this.battery = null;
@@ -58,6 +60,7 @@ SystemStatus.prototype.stop = function () {
     try { this.watchers[i].close(); } catch (e) { /* ignore */ }
   }
   this.watchers = [];
+  this.watchedDirs = [];
   for (var j = 0; j < this.timers.length; j++) clearInterval(this.timers[j]);
   this.timers = [];
   if (this.flushTimer) clearTimeout(this.flushTimer);
@@ -158,11 +161,10 @@ SystemStatus.prototype.startBattery = function () {
 
 SystemStatus.prototype.startUsb = function () {
   var self = this;
-  var script = path.join(this.psDir, 'usb.ps1');
   var probe = function () {
-    pexec.runScript(script, {}, 15000, function (err, json) {
-      if (err || !json || !json.ok) {
-        if (err && err.message && String(err.message).indexOf('timeout') < 0) self.log.warn('usb', err.message);
+    self.worker.request('usb', function (err, json) {
+      if (err || !json) {
+        if (err && String(err.message).indexOf('超时') < 0) self.log.warn('usb', err.message);
         return;
       }
       var ids = {};
@@ -216,6 +218,68 @@ function mb(bytes) {
 
 /* ---------------- 文件变动 ---------------- */
 
+var OP_LABEL = {
+  copy: '文件复制', paste: '文件粘贴', create: '新建文件',
+  move: '文件移动', modify: '文件改动', delete: '文件删除',
+  moveout: '文件移出监听目录'
+};
+var OP_ORDER = ['delete', 'moveout', 'move', 'copy', 'paste', 'create', 'modify'];
+var FLUSH_MS = 1400;
+
+function baseOf(p) { return path.basename(p).toLowerCase(); }
+
+/** 去掉资源管理器复制出来的后缀，还原“原件”的文件名 */
+function stemOf(name) {
+  return name.replace(/(\s*-\s*(?:副本|Copy)|\s*\(\d+\))(?=\.[^.]+$|$)/i, '');
+}
+
+/** 回收站 $I 元数据（Win10 v2）：
+      0..7 版本 / 8..15 大小 / 16..23 删除时间(FILETIME) / 24..27 原路径字符数 /
+      28.. UTF-16LE 原路径（含结尾 \0）。
+    只有「原路径精确匹配 + 不是很久以前的旧记录」才算真的删进了回收站。
+    否则一律按「移出监听目录」处理：以前把文件挪进别的文件夹也报成删除，
+    还给一个永远做不成的「从回收站还原」撤销。 */
+function recycleHits(paths, maxAgeMs) {
+  var wanted = {}, roots = {}, hits = {};
+  for (var i = 0; i < paths.length; i++) {
+    wanted[String(paths[i]).toLowerCase()] = true;
+    var root = path.parse(paths[i]).root;
+    if (root) roots[root.toUpperCase()] = root;
+  }
+  var cutoff = Date.now() - (maxAgeMs || 300000);
+  Object.keys(roots).forEach(function (k) {
+    var sids;
+    try { sids = fs.readdirSync(path.join(roots[k], '$Recycle.Bin')); } catch (e) { return; }
+    for (var s = 0; s < sids.length; s++) {
+      var files;
+      try { files = fs.readdirSync(path.join(roots[k], '$Recycle.Bin', sids[s])); } catch (e) { continue; }
+      for (var f = 0, n = 0; f < files.length && n < 600; f++) {
+        if (files[f].charAt(0) !== '$' || files[f].charAt(1) !== 'I') continue;
+        n += 1;
+        var meta;
+        try { meta = fs.readFileSync(path.join(roots[k], '$Recycle.Bin', sids[s], files[f])); } catch (e) { continue; }
+        if (meta.length < 30) continue;
+        var version = meta.readInt32LE(0);
+        var chars = version === 2 ? meta.readInt32LE(24) : 260;
+        if (chars <= 0 || chars > 2000 || 28 + chars * 2 > meta.length) continue;
+        var origin;
+        try {
+          origin = meta.slice(28, 28 + chars * 2).toString('utf16le')
+            .replace(/\0+$/, '').replace(/[\\/]+$/, '');
+        } catch (e) { continue; }
+        var low = origin.toLowerCase();
+        if (!wanted[low]) continue;
+        // 明确是历史旧记录就别拿来背书；时间解析不出来时仍以精确路径匹配为准
+        var hi = meta.readUInt32LE(20), lo = meta.readUInt32LE(16);
+        var deletedAt = (hi * 4294967296 + lo) / 10000 - 11644473600000;
+        if (isFinite(deletedAt) && deletedAt > 0 && deletedAt < cutoff) continue;
+        hits[low] = true;
+      }
+    }
+  });
+  return hits;
+}
+
 SystemStatus.prototype.watchDirs = function () {
   var dirs = this.store.get('system.watchDirs');
   if (dirs && dirs.length) return dirs;
@@ -233,8 +297,10 @@ SystemStatus.prototype.watchDirs = function () {
 SystemStatus.prototype.watchFiles = function () {
   var self = this;
   var dirs = this.watchDirs();
+  this.watchedDirs = dirs.slice();
   for (var i = 0; i < dirs.length; i++) {
     (function (dir) {
+      self.dirState[dir] = self.listing(dir) || {};   // 先记一份现状，第一次对账才不会把整个目录当成新增
       try {
         var w = fs.watch(dir, { persistent: true }, function (event, filename) {
           if (!filename) return;
@@ -247,83 +313,251 @@ SystemStatus.prototype.watchFiles = function () {
       }
     })(dirs[i]);
   }
-  if (dirs.length) this.log.info('fileWatch', '监听目录: ' + dirs.join(', '));
+  if (dirs.length) {
+    this.log.info('fileWatch', '监听目录: ' + dirs.join(', '));
+    this.seedShadows(dirs);
+  }
+};
+
+/** 目录现状（只看这一层）：路径 -> {size, mtime, isDir}，靠对账而不是靠事件猜 */
+SystemStatus.prototype.listing = function (dir) {
+  var out = {};
+  var names = [];
+  try { names = fs.readdirSync(dir); } catch (e) { return null; }   // 读不到 != 空目录
+  for (var i = 0; i < names.length; i++) {
+    var full = path.join(dir, names[i]);
+    if (IGNORE_NAMES.test(names[i]) || IGNORE_DIRS.test(full)) continue;
+    var st;
+    try { st = fs.statSync(full); } catch (e) { continue; }
+    out[full.toLowerCase()] = {
+      full: full, name: names[i], dir: dir, size: st.size,
+      mtime: Math.round(st.mtimeMs), isDir: st.isDirectory()
+    };
+  }
+  return out;
+};
+
+/** 撤销“改动”得有改动前的内容才能写回，先把监听目录里的现有文件存一份底 */
+SystemStatus.prototype.seedShadows = function (dirs) {
+  var self = this;
+  if (!this.undo || !this.store.get('system.shadowSeed', true)) return;
+  setTimeout(function () {
+    var queue = [];
+    for (var i = 0; i < dirs.length; i++) {
+      var names = [];
+      try { names = fs.readdirSync(dirs[i]); } catch (e) { continue; }
+      for (var j = 0; j < names.length; j++) queue.push(path.join(dirs[i], names[j]));
+    }
+    if (!queue.length) return;
+    var n = 0, skipped = 0;
+    var timer = setInterval(function () {
+      for (var k = 0; k < 12 && queue.length; k++) {
+        (function (p) {
+          self.undo.seed(p, function (err, skip) {
+            if (skip) skipped++;
+          });
+        })(queue.shift());
+        n++;
+      }
+      if (!queue.length) {
+        clearInterval(timer);
+        self.log.info('fileWatch', '改动前备份就绪：' + n + ' 项（未变化跳过 ' + skipped + ' 项；铺底只收 ≤1.5MB 的小文件，总量 200MB 上限）');
+      }
+    }, 250);
+    self.timers.push(timer);
+  }, 6000);
+};
+
+/** 文件被拖进「被监听目录下的子文件夹」时，顶层对账只看得到它消失。
+    浅扫一层子目录，用 名字 + 大小 + 修改时间 把同一个文件认回来，重判为移动。
+    目录不做这种推断（同名文件夹太容易撞），交给回收站/移出逻辑处理。 */
+SystemStatus.prototype.findInSubdir = function (v) {
+  if (v.isDir) return null;
+  var dirs = this.watchedDirs || [];
+  for (var i = 0; i < dirs.length; i++) {
+    var subs;
+    try { subs = fs.readdirSync(dirs[i]); } catch (e) { continue; }
+    var scanned = 0;
+    for (var j = 0; j < subs.length && scanned < 80; j++) {
+      var sub = path.join(dirs[i], subs[j]);
+      if (IGNORE_NAMES.test(subs[j]) || IGNORE_DIRS.test(sub)) continue;
+      var d;
+      try { d = fs.statSync(sub); } catch (e) { continue; }
+      if (!d.isDirectory()) continue;
+      scanned += 1;
+      var full = path.join(sub, v.name);
+      var st;
+      try { st = fs.statSync(full); } catch (e) { continue; }
+      if (st.isDirectory() || v.size !== st.size || v.mtime !== Math.round(st.mtimeMs)) continue;
+      return {
+        full: full, name: v.name, dir: sub, src: v.full,
+        size: st.size, mtime: Math.round(st.mtimeMs), isDir: false
+      };
+    }
+  }
+  return null;
+};
+
+SystemStatus.prototype.isHushed = function (full) {
+  var key = String(full).toLowerCase();
+  var until = this.hushMap[key];
+  if (!until) return false;
+  if (Date.now() >= until) { delete this.hushMap[key]; return false; }
+  return true;
+};
+
+/** 撤销自己会改动文件，别让监听把这次改动当成新消息再报一遍。
+    只按路径静音，不按目录：整个目录吸收掉会把用户紧接着做的真实操作也吞了。 */
+SystemStatus.prototype.hush = function (paths, ms) {
+  var until = Date.now() + (ms || 4000);
+  for (var i = 0; i < (paths || []).length; i++) {
+    if (!paths[i]) continue;
+    var key = String(paths[i]).toLowerCase();
+    if ((this.hushMap[key] || 0) < until) this.hushMap[key] = until;
+  }
 };
 
 SystemStatus.prototype.onFileEvent = function (dir, event, rel) {
   var full = path.join(dir, rel);
   if (IGNORE_NAMES.test(rel) || IGNORE_DIRS.test(full)) return;
-  var exists = false;
-  try { exists = fs.existsSync(full); } catch (e) { /* ignore */ }
-  var kind;
-  if (event === 'change') kind = 'modify';
-  else if (exists) kind = this.consumeRecent(full, 'appear') ? 'move-in' : 'create';
-  else {
-    this.rememberRecent(full, 'vanish');
-    kind = 'delete';
-  }
-  var entry = { kind: kind, dir: path.basename(dir), name: path.basename(full), full: full };
-  var key = kind + '|' + full;
-  this.pending[key] = entry;
+  if (this.isHushed(full)) return;
+  this.dirty[dir] = true;
   this.scheduleFlush();
 };
-
-SystemStatus.prototype.rememberRecent = function (full, how) {
-  this.recent.push({ full: full, how: how, at: Date.now() });
-  if (this.recent.length > 120) this.recent.shift();
-};
-
-/** 同名文件在 6 秒内“先消失后出现” => 判定为移动 */
-SystemStatus.prototype.consumeRecent = function (full, want) {
-  var now = Date.now();
-  for (var i = this.recent.length - 1; i >= 0; i--) {
-    var r = this.recent[i];
-    if (now - r.at > 6000) break;
-    if (r.how === 'vanish' && want === 'appear' && baseOf(r.full) === baseOf(full)) {
-      this.recent.splice(i, 1);
-      return true;
-    }
-  }
-  return false;
-};
-
-function baseOf(p) { return path.basename(p).toLowerCase(); }
 
 SystemStatus.prototype.scheduleFlush = function () {
   var self = this;
   if (this.flushTimer) return;
   this.flushTimer = setTimeout(function () {
     self.flushTimer = null;
-    var list = [];
-    for (var key in self.pending) {
-      if (Object.prototype.hasOwnProperty.call(self.pending, key)) list.push(self.pending[key]);
+    self.flushFiles();
+  }, FLUSH_MS);
+};
+
+/** 对账：所有监听目录一起重新数一遍，拆成 出现 / 消失 / 变样 三堆 */
+SystemStatus.prototype.flushFiles = function () {
+  var self = this;
+  // 对账要覆盖全部监听目录：文件从桌面挪进文档时，目标目录的事件可能晚到，
+  // 只数「本轮有事件的目录」会把一次移动拆成「删了一个 + 又建了一个」。
+  var dirs = (this.watchedDirs || []).slice();
+  Object.keys(this.dirty).forEach(function (d) { if (dirs.indexOf(d) < 0) dirs.push(d); });
+  this.dirty = {};
+  var appeared = [], vanished = [], changed = [];
+
+  dirs.forEach(function (dir) {
+    var before = self.dirState[dir] || {};
+    var after = self.listing(dir);
+    if (!after) return;          // 目录暂时读不到（权限/磁盘休眠）：保留旧快照，别把整目录当成被清空
+    self.dirState[dir] = after;
+    Object.keys(after).forEach(function (k) {
+      var e = after[k];
+      if (self.isHushed(e.full)) return;
+      var b = before[k];
+      if (!b) appeared.push(e);
+      else if (!e.isDir && (b.mtime !== e.mtime || b.size !== e.size)) changed.push(e);
+    });
+    Object.keys(before).forEach(function (k) {
+      var e = before[k];
+      if (self.isHushed(e.full) || after[k]) return;
+      vanished.push(e);
+    });
+  });
+  if (!appeared.length && !vanished.length && !changed.length) return;
+
+  var groups = {};
+  function push(op, e) { (groups[op] || (groups[op] = [])).push(e); }
+
+  /* 移动/重命名：一个消失一个出现，大小和改动时间完全一致（目录同名）就是同一个文件换了地方。
+     事件流里重命名只会给出新名字，不靠对账根本看不出来。 */
+  for (var i = vanished.length - 1; i >= 0; i--) {
+    var v = vanished[i];
+    var paired = false;
+    for (var j = appeared.length - 1; j >= 0; j--) {
+      var a = appeared[j];
+      var same = v.isDir ? v.name.toLowerCase() === a.name.toLowerCase()
+        : (v.size === a.size && v.mtime === a.mtime);
+      if (!same) continue;
+      a.src = v.full;
+      vanished.splice(i, 1);
+      appeared.splice(j, 1);
+      push('move', a);
+      paired = true;
+      break;
     }
-    self.pending = {};
-    if (!list.length) return;
-    var labels = { create: '新增', modify: '修改', delete: '删除或移出', 'move-in': '移入' };
-    var counts = {};
-    for (var i = 0; i < list.length; i++) {
-      var l = labels[list[i].kind] || list[i].kind;
-      counts[l] = (counts[l] || 0) + 1;
+    if (paired) continue;
+    // 拖进某个子文件夹：顶层看不见，浅扫一层把它认回来，仍算移动且可撤销
+    var nested = self.findInSubdir(v);
+    if (nested) {
+      vanished.splice(i, 1);
+      push('move', nested);
     }
-    var summary = [];
-    for (var c in counts) {
-      if (Object.prototype.hasOwnProperty.call(counts, c)) summary.push(c + ' ' + counts[c] + ' 项');
+  }
+  // 剩下的「消失」：只有回收站里确实有这条原路径的新记录才算删除。
+  // 移进没监听的文件夹、剪切走、Shift+Del 都不再冒充「文件删除」。
+  var deleted = recycleHits(vanished.map(function (e) { return e.full; }), 5 * 60 * 1000);
+  vanished.forEach(function (e) {
+    push(deleted[e.full.toLowerCase()] ? 'delete' : 'moveout', e);
+  });
+
+  if (!appeared.length) return this.emitGroups(groups, changed);
+  // 复制和粘贴在文件系统上长得一样，只有剪贴板能区分：名字还在剪贴板里就是粘贴出来的
+  this.worker.request('clip', {}, function (err, data) {
+    var clipFiles = (!err && data && data.files) || [];
+    appeared.forEach(function (e) {
+      var stem = stemOf(e.name);
+      var hit = '';
+      for (var k = 0; k < clipFiles.length; k++) {
+        var n = baseOf(String(clipFiles[k]));
+        if (n === baseOf(e.name) || n === stem.toLowerCase()) { hit = String(clipFiles[k]); break; }
+      }
+      if (hit) { e.src = hit; return push('paste', e); }
+      if (stem !== e.name && fs.existsSync(path.join(e.dir, stem))) return push('copy', e);
+      push('create', e);
+    });
+    self.emitGroups(groups, changed);
+  });
+};
+
+/** 按类别拆开上报：删除 / 移动 / 复制 / 粘贴 / 新建 / 改动 各一条，各带自己的撤销 */
+SystemStatus.prototype.emitGroups = function (groups, changed) {
+  var self = this;
+  if (changed && changed.length) groups.modify = (groups.modify || []).concat(changed);
+  OP_ORDER.forEach(function (op) {
+    var list = groups[op];
+    if (!list || !list.length) return;
+    var ops = [];
+    if (op === 'delete') ops = list.map(function (e) { return { t: 'bin', path: e.full, name: e.name }; });
+    if (op === 'move') ops = list.map(function (e) { return { t: 'move', path: e.src, from: e.full, name: e.name }; });
+    if (op === 'copy' || op === 'paste' || op === 'create') {
+      ops = list.map(function (e) { return { t: 'drop', path: e.full, name: e.name }; });
     }
-    var samples = list.slice(0, 3).map(function (e) { return e.dir + '\\' + e.name; });
-    var noisy = summary.join('、');
-    // 纯内容修改不打扰用户，只写日志
-    if (Object.keys(counts).length === 1 && counts['修改']) {
-      self.log.debug('fileWatch', '内容修改: ' + samples.join(', '));
-      return;
+    if (op === 'modify') {
+      ops = list.filter(function (e) { return self.undo && self.undo.hasShadow(e.full); })
+        .map(function (e) { return { t: 'back', path: e.full, name: e.name }; });
     }
+    var token = self.undo ? self.undo.record(OP_LABEL[op], ops) : null;
     self.emit('sys', {
-      kind: 'file', tone: 'info', title: '文件变动：' + noisy,
-      body: '位置：' + path.dirname(list[0].full) + '；示例：' + samples.join('、') +
-        (list.length > 3 ? ' 等 ' + list.length + ' 项' : ''),
+      kind: 'file',
+      op: op,
+      tone: op === 'delete' ? 'warn' : 'info',
+      title: OP_LABEL[op],
+      files: list.map(function (e) { return { dir: e.dir, name: e.name, path: e.full, from: e.src || '' }; }),
+      count: list.length,
+      undoToken: token,
+      canUndo: !!(token && ops.length),
+      noUndo: op === 'moveout' ? '没在回收站里找到，可能移到了别的文件夹，也可能被彻底删除'
+        : (op === 'modify' && !ops.length ? '这些文件改动前没有备份，撤不回来' : ''),
       lines: []
     });
-  }, 1400);
+    // 记下现在的内容当下一次改动的“改动前”。
+    // 改动类只有本来没备份的才补一份：已有备份就是这次撤销要写回的版本，不能被新内容盖掉。
+    if (self.undo && op !== 'moveout' && op !== 'delete') {
+      for (var s = 0; s < list.length; s++) {
+        if (op === 'modify' && self.undo.hasShadow(list[s].full)) continue;
+        self.undo.snapshot(list[s].full, function () { });
+      }
+    }
+  });
 };
 
 SystemStatus.prototype.snapshot = function () {

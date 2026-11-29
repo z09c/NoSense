@@ -1,0 +1,66 @@
+/* 内置字体：HarmonyOS Sans SC（Regular + Bold）。
+   动态内容（热搜/名句/地区名）需要完整 CJK 覆盖，故不做子集化。
+   其余字重由浏览器就近匹配到 400 / 700。 */
+
+/* 图标字体：HarmonyOS Symbol（官方图标库字形，可变字重）。
+   字形全部落在补充私用区（U+E0000 起），不会和正文抢字。 */
+@font-face {
+  font-family: 'HarmonyOS Symbol';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  src: url('../resources/fonts/HMSymbolVF.ttf') format('truetype');
+}
+
+/* 图标统一排法：跟随文字颜色、按行内字形对齐，字重交给可变轴 */
+.sym {
+  font-family: 'HarmonyOS Symbol', 'HarmonyOS Sans SC', sans-serif;
+  font-style: normal;
+  font-weight: 500;
+  font-variant-ligatures: none;
+  line-height: 1;
+  display: inline-block;
+  vertical-align: -.12em;
+  -webkit-font-smoothing: antialiased;
+}
+
+@font-face {
+  font-family: 'HarmonyOS Sans SC';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../resources/fonts/HarmonyOS_SansSC-Regular.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'HarmonyOS Sans SC';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('../resources/fonts/HarmonyOS_SansSC-Bold.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'HarmonyOS Sans SC';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('../resources/fonts/HarmonyOS_SansSC-Medium.ttf') format('truetype');
+}
+
+/* IBM Plex Sans：拉丁字族，中文回落到栈内下一字体 */
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('../resources/fonts/IBMPlexSans-Regular.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('../resources/fonts/IBMPlexSans-Bold.ttf') format('truetype');
+}

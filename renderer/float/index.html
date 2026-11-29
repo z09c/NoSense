@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:;">
+  <title>NoSense 计时</title>
+  <link rel="stylesheet" href="float.css">
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="../theme.css">
+</head>
+<body data-mode="timer">
+  <div id="ball">
+    <div class="f-drag">
+      <div class="f-ico"><i class="sym" aria-hidden="true"></i></div>
+      <div class="f-meta">
+        <div class="f-time" id="f-time">00:00</div>
+        <div class="f-label" id="f-label">计时</div>
+      </div>
+    </div>
+    <button id="f-open" type="button" title="打开计时页" aria-label="打开计时页">
+      <i class="sym" aria-hidden="true"></i>
+    </button>
+    <div id="f-bar"><i id="f-fill"></i></div>
+  </div>
+  <script src="../theme.js"></script>
+  <script src="../icons.js"></script>
+  <script src="float.js"></script>
+</body>
+</html>

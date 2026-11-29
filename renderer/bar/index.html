@@ -2,30 +2,124 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:;">
   <title>NoSense</title>
   <link rel="stylesheet" href="bar.css">
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="../theme.css">
 </head>
-<body data-mode="idle" data-dnd="0">
+<body data-mode="idle" data-dnd="0" data-dock="right" data-btnmode="both" data-pile="0" data-kind="msg" data-near="" data-drag="on" class="no-anim">
   <div id="root">
+    <!-- 临时脏区：悬停 / 点击竖条展开时，浮在卡片上方的一叠未处理消息 -->
+    <div id="pile" hidden>
+      <div class="pile-ghost g2" aria-hidden="true"></div>
+      <div class="pile-ghost g1" aria-hidden="true"></div>
+      <div class="pile-body">
+        <div class="pile-head">
+          <span class="pile-name">临时脏区</span>
+          <span class="pile-count" id="pile-count">0</span>
+          <button class="pile-clear" id="pile-clear" type="button">清空</button>
+        </div>
+        <div class="pile-list" id="pile-list"></div>
+      </div>
+    </div>
+
     <div id="card">
       <div id="content">
         <div class="head">
-          <span id="band">上午</span>
+          <span class="app-ico" aria-hidden="true"></span>
+          <span class="app-name">NoSense</span>
+          <span class="app-sub" id="tone">上午</span>
           <span id="stamp">--:--</span>
         </div>
         <div id="title">NoSense</div>
+        <!-- 通知中心转来的消息：标题 + 内容两段式，右侧可带 toast 里的那张图 -->
+        <div id="nmedia" hidden>
+          <div id="nbody"></div>
+          <img id="nthumb" alt="" hidden>
+        </div>
         <div id="rows"></div>
+        <!-- 音乐 SMTC 播放卡片：封面块 / 可拖拽进度条 / 播控 / 音量 -->
+        <div id="player" hidden>
+          <div class="pl-top">
+            <div class="pl-cover" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><path d="M20 3.5v11.2a3 3 0 1 1-2-2.8V6.7L10 8.4v9.3a3 3 0 1 1-2-2.8V6.3L20 3.5z"/></svg>
+            </div>
+            <div class="pl-meta">
+              <div class="pl-track" id="pl-track">未在播放</div>
+              <div class="pl-artist" id="pl-artist">打开播放器后显示曲目</div>
+              <div class="pl-app"><i></i><span id="pl-app">系统媒体</span></div>
+            </div>
+          </div>
+          <div class="pl-seek">
+            <div class="pl-trackbar" id="pl-bar" title="拖动定位播放进度">
+              <div class="pl-fill" id="pl-fill"></div>
+              <div class="pl-thumb" id="pl-thumb"></div>
+            </div>
+            <div class="pl-times"><span id="pl-cur">0:00</span><span id="pl-dur">0:00</span></div>
+          </div>
+          <div class="pl-controls">
+            <button class="pl-btn" id="pl-prev" title="上一曲" aria-label="上一曲">
+              <svg viewBox="0 0 24 24"><path d="M7 5h2v14H7zM19 5v14l-10-7 10-7z"/></svg>
+            </button>
+            <button class="pl-btn pl-main" id="pl-toggle" title="播放 / 暂停" aria-label="播放 / 暂停">
+              <svg viewBox="0 0 24 24" id="pl-toggle-icon"><path d="M8 5.2v13.6L19 12 8 5.2z"/></svg>
+            </button>
+            <button class="pl-btn" id="pl-next" title="下一曲" aria-label="下一曲">
+              <svg viewBox="0 0 24 24"><path d="M15 5h2v14h-2zM5 5v14l10-7L5 5z"/></svg>
+            </button>
+            <div class="pl-vol">
+              <button class="pl-btn pl-small" id="pl-mute" title="静音" aria-label="静音">
+                <svg viewBox="0 0 24 24" id="pl-mute-icon"></svg>
+              </button>
+              <div class="pl-vbar" id="pl-vbar" title="拖动调节系统音量">
+                <div class="pl-vfill" id="pl-vfill"></div>
+                <div class="pl-vthumb" id="pl-vthumb"></div>
+              </div>
+              <span class="pl-vnum" id="pl-vnum">--</span>
+            </div>
+          </div>
+          <div class="pl-hint" id="pl-hint"></div>
+        </div>
         <div id="actions"></div>
       </div>
+      <!-- 自动收回倒计时：卡片底缘的一条细线 -->
+      <div id="countdown" hidden><i id="cd-fill"></i></div>
       <div id="menu">
-        <div class="row"><label>时段</label><span class="val" id="m-band">--</span></div>
-        <div class="row"><label>时间</label><span class="val" id="m-time">--:--</span></div>
-        <div class="row"><button class="btn primary" id="m-settings">设置</button></div>
+        <div class="m-head">
+          <span class="m-date" id="m-date">今天</span>
+          <span class="m-time" id="m-time">--:--</span>
+        </div>
+        <!-- 悬停只给摘要：点整行或下方入口才进详情页 -->
+        <div class="m-brief">
+          <button class="m-line" id="m-weather" data-page="weather" type="button">
+            <i class="sym" aria-hidden="true"></i><span class="m-val" id="m-weather-v">天气</span>
+          </button>
+          <button class="m-line" id="m-hot" data-page="hot" type="button">
+            <i class="sym" aria-hidden="true"></i><span class="m-val" id="m-hot-v">热点</span>
+          </button>
+          <button class="m-line" id="m-timer" data-page="timer" type="button">
+            <i class="sym" aria-hidden="true"></i><span class="m-val" id="m-timer-v">计时</span>
+          </button>
+          <div class="m-line static">
+            <i class="sym" aria-hidden="true"></i><span class="m-val" id="m-last">暂无通知</span>
+          </div>
+        </div>
+        <div class="m-grid">
+          <button class="m-entry" data-page="weather" type="button"><i class="sym" aria-hidden="true"></i><span>天气</span></button>
+          <button class="m-entry" data-page="hot" type="button"><i class="sym" aria-hidden="true"></i><span>热点</span></button>
+          <button class="m-entry" data-page="calendar" type="button"><i class="sym" aria-hidden="true"></i><span>日历</span></button>
+          <button class="m-entry" data-page="timer" type="button"><i class="sym" aria-hidden="true"></i><span>计时</span></button>
+        </div>
+        <div class="m-foot">
+          <button class="btn" id="m-player" type="button"><i class="sym" aria-hidden="true"></i><span class="lbl">正在播放</span></button>
+          <button class="btn primary" id="m-settings" type="button"><i class="sym" aria-hidden="true"></i><span class="lbl">设置</span></button>
+        </div>
       </div>
     </div>
-    <div id="chip">设置</div>
   </div>
+  <script src="../theme.js"></script>
+  <script src="../icons.js"></script>
   <script src="bar.js"></script>
 </body>
 </html>

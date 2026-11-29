@@ -8,9 +8,10 @@
 
 var weatherSdk = require('../sdk/weather');
 var quoteSdk = require('../sdk/quote');
+var poemSdk = require('../sdk/poem');
 var hotSdk = require('../sdk/hotsearch');
 
-var KEY = { quote: 'quote', weather: 'weather', hot: 'hot' };
+var KEY = { quote: 'quote', poem: 'poem', weather: 'weather', hot: 'hot' };
 
 function friendlySource(provider) {
   if (!provider) return '未知来源';
@@ -24,6 +25,7 @@ function Knowledge(store, log) {
   this.log = log;
   this.snap = {
     quote: store.cacheRead(KEY.quote, 0),
+    poem: store.cacheRead(KEY.poem, 0),
     weather: store.cacheRead(KEY.weather, 0),
     hot: store.cacheRead(KEY.hot, 0)
   };
@@ -68,6 +70,20 @@ Knowledge.prototype.refreshQuote = function (cb) {
   }, cb || function () {});
 };
 
+Knowledge.prototype.refreshPoem = function (cb) {
+  var self = this;
+  this._load('poem', this._ttl('poemHours', 3600000, 6), function (done) {
+    poemSdk.fetch(function (err, p, note) {
+      if (err) return done(err);
+      if (note) self.log.info('poem', note);
+      done(null, {
+        text: p.text, title: p.title, dynasty: p.dynasty, author: p.author, from: p.from,
+        _label: (p.title || '诗词') + ' ' + p.text.slice(0, 12)
+      });
+    });
+  }, cb || function () {});
+};
+
 Knowledge.prototype.refreshWeather = function (cb) {
   var self = this;
   var cfg = {
@@ -76,7 +92,8 @@ Knowledge.prototype.refreshWeather = function (cb) {
     districtId: this.store.get('weather.districtId', ''),
     lat: this.store.get('weather.lat'),
     lon: this.store.get('weather.lon'),
-    xiaomiKey: this.store.get('weather.xiaomiKey', '')
+    xiaomiKey: this.store.get('weather.xiaomiKey', ''),
+    qweatherKey: this.store.get('weather.qweatherKey', '')
   };
   this._load('weather', this._ttl('weatherMinutes', 60000, 30), function (done) {
     weatherSdk.fetch(cfg, function (err, data) {
@@ -101,7 +118,7 @@ Knowledge.prototype.refreshHot = function (cb) {
 };
 
 Knowledge.prototype.refreshAll = function (cb) {
-  var left = 3;
+  var left = 4;
   var callback = cb;
   function done() {
     left -= 1;
@@ -112,6 +129,7 @@ Knowledge.prototype.refreshAll = function (cb) {
     }
   }
   this.refreshQuote(done);
+  this.refreshPoem(done);
   this.refreshWeather(done);
   this.refreshHot(done);
 };
@@ -124,6 +142,23 @@ Knowledge.prototype.quoteString = function () {
   var tail = q.from ? ('—— ' + (q.fromWho ? q.fromWho + '《' + q.from + '》' : q.from)) : '';
   if (tail && /——/.test(q.text)) tail = '';
   return q.text + (tail ? (' ' + tail) : '');
+};
+
+Knowledge.prototype.poemString = function () {
+  var p = this.snap.poem;
+  if (!p || !p.text) return '';
+  if (p.text.indexOf('——') >= 0) return p.text;          // 兜底池里已带出处
+  if (!p.title) return p.text;
+  var who = [p.dynasty, p.author].filter(function (x) { return !!x; }).join('·');
+  return p.text + ' —— ' + (who ? who : '') + '《' + p.title + '》';
+};
+
+/** 一言和今日诗词合成同一个栏目：随机取一边，只有一边可用就用那一边 */
+Knowledge.prototype.famousString = function () {
+  var q = this.quoteString();
+  var p = this.poemString();
+  if (q && p) return Math.random() < 0.5 ? q : p;
+  return q || p || '';
 };
 
 Knowledge.prototype.weatherString = function () {
@@ -163,7 +198,7 @@ Knowledge.prototype.hourly24 = function () {
 };
 
 Knowledge.prototype.status = function () {
-  var names = ['quote', 'weather', 'hot'];
+  var names = ['quote', 'poem', 'weather', 'hot'];
   var out = {};
   for (var i = 0; i < names.length; i++) {
     var snap = this.snap[names[i]];

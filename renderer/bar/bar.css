@@ -1,9 +1,15 @@
-'use strict';
+/* 渲染层：竖条 / 小球 + 展开后的通知卡片 + 临时脏区。
+   尺寸按《通知设计资源》里的 HarmonyOS 通知组件库：
+   336 宽、圆角 16、白色 60% 玻璃、32 应用图标、标题 14 / 正文 14 / 时间 12、
+   胶囊按钮（高 32、全圆角）；脏区是同款卡片的堆叠。
 
-/**
- * 渲染层：右侧竖条 + 展开后的消息卡片 + 按钮容器。
- * 背景按规格为「50% 白 + 50% 毛玻璃」叠加。
- */
+   位置模型：
+   - 窗口中心 = 吸附锚点（--ax/--ay 固定 50%），卡片永远钉在窗口正中；
+   - 卡片按自身尺寸的百分比锚定自己（--fx/--fy）：
+     fx=1 → 卡片右缘钉在锚点，往左长；fy=0 → 上缘钉在锚点，往下长；
+   - 于是「贴哪条边、往哪个方向展开、竖条还是横条」全是一次 CSS 过渡，
+     窗口位置一次都不用改，也就不会出现窗口先跳、卡片后到的闪帧。
+   收起态尺寸由主进程给定（竖着贴边是细高条，贴上/下边宽高互换变扁长条）。 */
 
 body, html {
   margin: 0; padding: 0; width: 100%; height: 100%;
@@ -12,146 +18,275 @@ body, html {
 }
 
 :root {
-  --glass: rgba(255, 255, 255, .5);
+  --hm-blue: #0A59F7;
+  --card-r: 16px;          /* 通知卡片圆角，取自设计资源 */
+  --ctl-r: 12px;
+  --pill-r: 999px;
+  --notif-bg: rgba(255, 255, 255, .60);
   --glass-2: rgba(255, 255, 255, .72);
-  --ink: #1c2027;
-  --ink-2: #5b6472;
-  --line: rgba(28, 32, 39, .14);
-  --accent: #2f6fed;
+  --ink: #121212;
+  --ink-2: rgba(0, 0, 0, .52);
+  --ink-3: rgba(0, 0, 0, .38);
+  --line: rgba(0, 0, 0, .08);
+  --accent: #0A59F7;
   --warn: #d9730d;
-  --radius: 14px;
+  --w: 8px;
+  --h: 128px;
+  --ms: 260ms;
+  --msg-w: 336px;
+  --msg-h: 260px;          /* 展开后内容层的排版高度：先按最终尺寸排好，再被卡片裁出来 */
+  --menu-h: 286px;
+  --ax: 50%;               /* 锚点 = 窗口正中 */
+  --ay: 50%;
+  --fx: 1;                 /* 卡片自身尺寸的百分比锚定 */
+  --fy: .5;
+  /* 曲线由主题层统一给（标准/减速/加速/弹性），见 theme.css */
+  --settle: var(--ease-standard);
+  /* 吸附回边：与主进程 tweenBounds 用同一条减速曲线，条和卡片不会走岔 */
+  --snap: var(--ease-out);
 }
 
 #root {
   position: absolute; inset: 0;
-  font-family: "等线", "DengXian", "Microsoft YaHei UI", sans-serif;
+  font-family: var(--font-stack, "HarmonyOS Sans SC", "DengXian", sans-serif);
   color: var(--ink);
 }
 
-/* ---------- 卡片容器：圆角矩形 + 白/毛玻璃叠加 ---------- */
+/* ---------- 卡片：钉在锚点上，按 --fx/--fy 朝内侧生长 ---------- */
 #card {
-  position: absolute; inset: 0;
-  border-radius: var(--radius);
-  background:
-    repeating-linear-gradient(135deg, rgba(255,255,255,.06) 0 2px, rgba(255,255,255,0) 2px 4px),
-    linear-gradient(180deg, var(--glass-2), var(--glass));
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
-  border: 1px solid rgba(255, 255, 255, .75);
-  box-shadow: 0 10px 30px rgba(20, 25, 40, .18), inset 0 0 0 1px rgba(255,255,255,.25);
+  position: absolute;
+  left: var(--ax);
+  top: var(--ay);
+  width: var(--w);
+  height: var(--h);
+  transform: translate(calc(var(--fx) * -100%), calc(var(--fy) * -100%));
+  /* 细的时候是完全圆角的胶囊，长开后回到通知卡片的 16px 圆角 */
+  border-radius: clamp(4px, calc(min(var(--w), var(--h)) / 2), var(--card-r));
+  background: var(--notif-bg);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, .62);
+  box-shadow:
+    0 2px 7px rgba(135, 135, 135, .30),
+    0 14px 34px rgba(40, 50, 70, .16),
+    inset 0 0 0 1px rgba(255, 255, 255, .22);
   overflow: hidden;
-  opacity: 0;
-  transform: translateX(14px);
-  transition: opacity .18s linear, transform .18s linear;
+  /* 展开用减速曲线：窗口按同一条曲线长大，卡片不能回过冲，否则会被窗口边缘裁出直边。
+     回弹留给脏区、悬浮球这类小元素。 */
+  transition: width var(--ms) var(--ease-out), height var(--ms) var(--ease-out),
+              transform var(--ms) var(--ease-out), border-radius var(--ms) var(--ease-standard);
 }
 
-/* 收起状态：与卡片同一套白色玻璃语言，只用一条渐变细线做提示 */
-body[data-mode="idle"] #card {
-  opacity: 1;
-  transform: none;
-  left: var(--bar-margin, 12px);
-  right: var(--bar-margin, 12px);
-  border-radius: 7px;
-  background: linear-gradient(180deg, rgba(255,255,255,.86), rgba(255,255,255,.58));
-  border: 1px solid rgba(255,255,255,.85);
-  box-shadow: 0 4px 16px rgba(20, 25, 40, .16), inset 0 0 0 1px rgba(255,255,255,.3);
-  backdrop-filter: blur(14px) saturate(140%);
-  -webkit-backdrop-filter: blur(14px) saturate(140%);
+/* 生长过程中关掉模糊和阴影：每帧重算 blur 是主要开销，此时内容本就不可见。
+   will-change 只在这段时间挂，常驻会白白多占一层合成表面。 */
+body.animating #card {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  will-change: width, height;
 }
-body[data-mode="idle"] #card::after {
+
+/* 首次定位或改配置时不要播动画 */
+body.no-anim #card { transition: none; }
+
+/* ---------- 收起态：与卡片同一套白色玻璃，只留一条渐变细线 ---------- */
+body[data-mode="idle"] #card {
+  /* 收起用加速曲线：起手缓、收尾快，比回弹更利落，也避免宽度算成负数闪没 */
+  transition: width var(--ms) var(--ease-in), height var(--ms) var(--ease-in),
+              transform var(--ms) var(--ease-in), border-radius var(--ms) var(--ease-standard);
+  border-radius: clamp(4px, calc(min(var(--w), var(--h)) / 2), 8px);
+  border-color: rgba(255, 255, 255, .88);
+  background: linear-gradient(180deg, rgba(255, 255, 255, .9), rgba(255, 255, 255, .62));
+  box-shadow: 0 4px 16px rgba(20, 25, 40, .16), inset 0 0 0 1px rgba(255, 255, 255, .3);
+}
+/* 收起态的光条：竖条时是一竖，贴上/下边时转成一横 */
+#card::after {
   content: '';
   position: absolute;
+  border-radius: 2px;
+  background: linear-gradient(180deg, rgb(var(--accent-rgb)), rgba(var(--accent-rgb), .55));
+  opacity: 0;
+  transition: left 220ms var(--settle), top 220ms var(--settle),
+              width 220ms var(--settle), height 220ms var(--settle),
+              margin 220ms var(--settle), border-radius 220ms var(--settle),
+              opacity 160ms linear;
+}
+body[data-mode="idle"][data-dock="left"] #card::after,
+body[data-mode="idle"][data-dock="right"] #card::after {
   left: 50%; top: 18%;
   width: 2px; height: 64%;
-  margin-left: -1px;
-  border-radius: 2px;
-  background: linear-gradient(180deg, #2f6fed, #16b2a3);
+  margin: 0 0 0 -1px;
   opacity: .85;
 }
-body[data-dnd="1"][data-mode="idle"] #card {
-  background: linear-gradient(180deg, rgba(240,241,244,.86), rgba(222,225,231,.6));
+body[data-mode="idle"][data-dock="top"] #card::after,
+body[data-mode="idle"][data-dock="bottom"] #card::after {
+  left: 18%; top: 50%;
+  width: 64%; height: 2px;
+  margin: -1px 0 0 0;
+  opacity: .85;
+  background: linear-gradient(90deg, rgb(var(--accent-rgb)), rgba(var(--accent-rgb), .55));
 }
-body[data-dnd="1"][data-mode="idle"] #card::after {
+body[data-dnd="1"][data-mode="idle"] #card {
+  background: linear-gradient(180deg, rgba(240,241,244,.9), rgba(222,225,231,.62));
+}
+body[data-dnd="1"] #card::after {
   background: linear-gradient(180deg, #8b93a1, #b8bec8);
 }
-body[data-mode="idle"]:hover #card {
+body[data-dnd="1"][data-mode="idle"][data-dock="top"] #card::after,
+body[data-dnd="1"][data-mode="idle"][data-dock="bottom"] #card::after {
+  background: linear-gradient(90deg, #8b93a1, #b8bec8);
+}
+body[data-mode="idle"] #card:hover {
   box-shadow: 0 6px 20px rgba(20, 25, 40, .22), inset 0 0 0 1px rgba(255,255,255,.4);
 }
 
-body[data-mode="msg"] #card,
-body[data-mode="menu"] #card {
+/* ---------- 小球：拖动中 / 收起形态选「小球」时 ---------- */
+body[data-mode="ball"] #card {
+  border-radius: 50%;
+  border-color: rgba(255, 255, 255, .9);
+  background:
+    radial-gradient(120% 120% at 32% 18%, rgba(255, 255, 255, .98), rgba(255, 255, 255, .7) 62%, rgba(246, 249, 255, .58));
+  box-shadow:
+    0 8px 22px rgba(20, 25, 40, .22),
+    0 2px 6px rgba(20, 25, 40, .14),
+    inset 0 0 0 1px rgba(255, 255, 255, .55);
+}
+/* 球心那颗点：从细线缩成点，形变本身就是「条被抻成球」的暗示 */
+body[data-mode="ball"] #card::after {
+  left: 50%; top: 50%;
+  width: 8px; height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  opacity: .9;
+}
+body[data-mode="msg"] #card::after,
+body[data-mode="menu"] #card::after { opacity: 0; }
+
+/* 拖动中：抬起来一点，影子拉远，光标变抓手 */
+body.dragging #card {
+  transform: translate(-50%, -50%) scale(1.045);
+  box-shadow:
+    0 14px 32px rgba(20, 25, 40, .30),
+    0 3px 10px rgba(20, 25, 40, .18),
+    inset 0 0 0 1px rgba(255, 255, 255, .55);
+}
+/* 贴近某条边时给一点「要被吸走」的预兆 */
+body.dragging[data-near="left"] #card,
+body.dragging[data-near="right"] #card,
+body.dragging[data-near="top"] #card,
+body.dragging[data-near="bottom"] #card {
+  transform: translate(-50%, -50%) scale(.93);
+}
+
+/* ---------- 内容：按最终尺寸排好版，展开过程只被卡片裁出来 ---------- */
+#content {
+  position: absolute;
+  left: calc(var(--fx) * 100%);
+  top: calc(var(--fy) * 100%);
+  translate: calc(var(--fx) * -100%) calc(var(--fy) * -100%);
+  width: var(--msg-w);
+  height: var(--msg-h);
+  padding: 12px 14px 12px 13px;
+  display: flex; flex-direction: column;
+  box-sizing: border-box;
+  contain: layout style paint;
+  /* 收起时先淡出，再由胶囊缩回 */
+  opacity: 0;
+  transform: translateX(10px);
+  transition: opacity calc(110ms * var(--mscale, 1)) linear,
+              transform calc(110ms * var(--mscale, 1)) linear;
+}
+/* 滑入方向跟着贴边方向走：贴着右边从右侧滑出，贴着上边从上边滑出 */
+body[data-dock="left"] #content { transform: translateX(-10px); }
+body[data-dock="top"] #content { transform: translateY(-10px); }
+body[data-dock="bottom"] #content { transform: translateY(10px); }
+body[data-mode="msg"] #content {
   opacity: 1;
   transform: none;
+  transition: opacity calc(var(--ms) * .5) ease-out calc(var(--ms) * .34),
+              transform calc(var(--ms) * .56) var(--ease-out) calc(var(--ms) * .3);
+}
+body[data-mode="idle"] #content,
+body[data-mode="menu"] #content,
+body[data-mode="ball"] #content { pointer-events: none; }
+
+/* ---------- 通知抬头：应用图标 + 应用名 + 类型 + 时间（设计资源的 336x66 版式） ---------- */
+.head { display: flex; align-items: center; gap: 8px; height: 32px; flex: 0 0 auto; }
+.app-ico {
+  position: relative;
+  flex: 0 0 32px; width: 32px; height: 32px;
+  border-radius: 9px;
+  background: linear-gradient(150deg, #5B95FF, var(--accent));
+  box-shadow: 0 2px 6px rgba(var(--accent-rgb), .28), inset 0 1px 0 rgba(255,255,255,.45);
+}
+.app-ico::after {
+  content: '';
+  position: absolute; left: 50%; top: 8px;
+  width: 3px; height: 16px; margin-left: -1.5px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, .94);
+}
+.app-name {
+  font-size: 12px; font-weight: 500; color: rgba(0, 0, 0, .62);
+  letter-spacing: .2px; flex: 0 0 auto;
+}
+.app-sub {
+  font-size: 11px; color: var(--ink-3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 0 1 auto; min-width: 0;
+}
+.app-sub.warn { color: var(--warn); }
+#stamp {
+  margin-left: auto;
+  font-size: 11px; color: var(--ink-3);
+  white-space: nowrap; flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
 }
 
-
-#content {
-  position: absolute; inset: 0;
-  padding: 12px 14px 10px 12px;
-  display: flex; flex-direction: column;
-  opacity: 0;
-  transition: opacity .16s linear .06s;
-}
-
-body[data-mode="msg"] #content, body[data-mode="menu"] #content { opacity: 1; }
-/* idle 时必须彻底隐藏内容层：它的最小宽度会把窗口顶到 32px，竖条收不回 8px */
-body[data-mode="idle"] #content { display: none; }
-/* 悬停菜单模式：只显示设置入口，不叠加消息内容 */
-body[data-mode="menu"] #content { display: none; }
-body[data-mode="menu"] #chip { display: none; }
-body[data-mode="menu"] #card { border-radius: 12px; }
-
-.head { display: flex; align-items: center; gap: 8px; }
 #title {
-  margin-top: 3px;
-  font-size: 18pt;
-  font-weight: 700;
-  letter-spacing: .5px;
-  line-height: 1.25;
+  margin-top: 9px;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: .2px;
+  line-height: 1.35;
+  color: rgba(0, 0, 0, .88);
   word-break: break-word;
+  flex: 0 0 auto;
 }
-#stamp { font-size: 10pt; color: var(--ink-2); margin-left: auto; white-space: nowrap; }
-#band {
-  font-size: 10px; color: #fff; background: var(--accent);
-  border-radius: 999px; padding: 1px 7px; line-height: 15px;
-}
-#band.warn { background: var(--warn); }
 
-/* ---------- 内容行：问候 / 一言 / 叮嘱 / 天气 / 热点 各占一行 ---------- */
+/* ---------- 正文行：问候 / 名句 / 叮嘱 / 天气 / 热点 ---------- */
 #rows {
-  margin-top: 8px;
+  margin-top: 5px;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
-  font-size: 12pt;
-  line-height: 1.5;
+  font-size: 14px;
+  line-height: 1.45;
+  color: rgba(0, 0, 0, .72);
 }
 .line {
   display: flex;
   align-items: baseline;
-  gap: 7px;
-  padding: 2px 0;
+  gap: 8px;
+  padding: 3px 0;
 }
-.line + .line { border-top: 1px solid rgba(28,32,39,.07); }
+/* 设计资源的正文区没有分隔线，靠标签列建立层次；标签退成浅灰小字 */
 .line .tag {
-  flex: 0 0 auto;
-  font-size: 9pt;
-  color: #5b6472;
-  background: rgba(47,111,237,.10);
-  border-radius: 5px;
-  padding: 0 5px;
-  line-height: 17px;
-  min-width: 26px;
-  text-align: center;
+  flex: 0 0 30px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-3);
+  letter-spacing: .3px;
+  line-height: 20px;
 }
 .line .txt {
   flex: 1 1 auto;
   min-width: 0;
-  color: var(--ink);
+  color: rgba(0, 0, 0, .72);
   word-break: break-word;
 }
-.line.quote .txt { color: #33405a; }
-.line.weather .txt, .line.hot .txt { font-size: 11pt; color: #404a5c; }
+.line.quote .txt { color: rgba(0, 0, 0, .58); }
+.line.weather .txt, .line.hot .txt { font-size: 13px; color: rgba(0, 0, 0, .56); }
 .line.hot .txt {
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -159,60 +294,448 @@ body[data-mode="menu"] #card { border-radius: 12px; }
   overflow: hidden;
 }
 
-/* ---------- 按钮容器（圆角矩形） ---------- */
+/* ---------- 通知中心转来的卡片 ----------
+   设计资源里的「普通通知 / 图片类通知」：抬头是来源应用（32 图标 + 应用名 + 时间），
+   下面 14 Medium 标题、14 Regular 内容，右侧最多一张 30 左右的缩略图。 */
+body[data-kind="notif"] .app-ico {
+  display: grid; place-items: center;
+  overflow: hidden;
+  color: #fff; font-size: 15px; font-weight: 600; line-height: 1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .18);
+}
+body[data-kind="notif"] .app-ico::after { display: none; }
+body[data-kind="notif"] .app-name {
+  font-size: 12.5px; font-weight: 600; color: rgba(0, 0, 0, .72);
+  max-width: 196px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+body[data-kind="notif"] #title {
+  margin-top: 6px;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 20px;
+  color: rgba(0, 0, 0, .86);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+body[data-kind="notif"] #rows { display: none; }
+
+#nmedia { display: flex; align-items: flex-start; gap: 10px; margin-top: 5px; flex: 1 1 auto; min-height: 0; }
+#nmedia[hidden] { display: none; }
+#nbody {
+  flex: 1 1 auto; min-width: 0;
+  font-size: 14px; line-height: 20px;
+  color: rgba(0, 0, 0, .62);
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+#nbody[hidden] { display: none; }
+#nthumb {
+  flex: 0 0 34px; width: 34px; height: 34px;
+  border-radius: 8px; object-fit: cover;
+  background: rgba(0, 0, 0, .06);
+  border: 1px solid rgba(255, 255, 255, .6);
+}
+#nthumb[hidden] { display: none; }
+
+/* ---------- 胶囊按钮（HarmonyOS 通知底部操作） ---------- */
 #actions {
   margin-top: auto;
   display: flex; gap: 8px; align-items: center;
-  padding-top: 8px;
+  padding-top: 10px;
+  flex: 0 0 auto;
 }
 .btn {
-  appearance: none; border: 1px solid var(--line);
-  background: rgba(255, 255, 255, .78);
-  color: var(--ink);
-  border-radius: 10px;
-  padding: 5px 12px;
-  font-size: 12px;
+  appearance: none; border: none;
+  background: rgba(0, 0, 0, .055);
+  color: rgba(0, 0, 0, .76);
+  border-radius: var(--pill-r);
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  padding: 0 14px; height: 32px;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1;
   cursor: pointer;
-  transition: background .12s linear, transform .08s linear;
+  transition: background calc(.12s * var(--mscale, 1)) linear,
+              transform calc(.08s * var(--mscale, 1)) linear;
 }
-.btn:hover { background: #fff; }
+.btn:hover { background: rgba(0, 0, 0, .09); }
 .btn:active { transform: scale(.96); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-.btn.primary:hover { background: #2a63d8; }
-.btn.ghost { background: transparent; }
-.btn.mini { padding: 3px 9px; font-size: 11px; border-radius: 8px; }
-.btn.grow { margin-left: auto; }
+.btn.primary { background: var(--accent); color: var(--on-accent, #fff); box-shadow: 0 2px 8px rgba(var(--accent-rgb), .28); }
+.btn.primary:hover { filter: brightness(.94); background: var(--accent); }
+.btn.ghost { background: transparent; color: rgba(0, 0, 0, .48); }
+.btn.ghost:hover { background: rgba(0, 0, 0, .06); }
+.btn .sym { font-size: 14px; }
+.btn .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* 不压缩：排不下时由 bar.js 量出溢出并整排退化成纯图标（压缩只会把文字截成单字）。
+   纯文字模式例外——没图标可退，只让它们等比收缩。 */
+#actions .btn { flex: 0 0 auto; }
+body[data-btnmode="text"] #actions .btn { flex: 0 1 auto; min-width: 0; }
 
-#hotline {
-  font-size: 11px; color: var(--ink-2);
-  border-top: 1px dashed var(--line);
-  padding-top: 5px; margin-top: 6px;
-  display: flex; gap: 6px; align-items: center;
+/* 按钮呈现方式（配置 ui.btnMode，bar.js 写到 body[data-btnmode]）：
+   icon 纯图形 / text 纯文字 / both 图形 + 文字。图标按钮撑成圆形，点按区域不缩水。 */
+body[data-btnmode="icon"] .btn { padding: 0; width: 32px; }
+body[data-btnmode="icon"] .btn .lbl { display: none; }
+body[data-btnmode="text"] .btn .sym { display: none; }
+/* 悬停菜单里的“设置”和历史样式已由 .m-foot 接管 */
+
+/* 按钮太多（撤销 + 暂不处理 + 确定）排不下时，先退成纯文字，还不行才退成纯图标；
+   纯文字模式不动 */
+/* 按钮太多（撤销 + 暂不处理 + 确定）排不下时的降级顺序：
+   ① tight 收紧间距与内边距 —— 图标和文字都保留；
+   ② dense 纯图标（文字藏起来、补 title）—— 图标仍然保留。
+   注意：不再使用「纯文字」降级，按钮图标始终可见。 */
+#actions.tight { gap: 6px; }
+#actions.tight .btn { padding: 0 9px; font-size: 11.5px; }
+#actions.tight .btn .sym { font-size: 13px; }
+body:not([data-btnmode="text"]) #actions.dense .btn { padding: 0; width: 32px; }
+body:not([data-btnmode="text"]) #actions.dense .btn .lbl { display: none; }
+
+/* ---------- 自动收回倒计时 ---------- */
+#countdown {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  height: 2px;
+  background: rgba(0, 0, 0, .07);
+  pointer-events: none;
 }
-#hottext { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#hotline .btn { flex: 0 0 auto; }
+#countdown[hidden] { display: none; }
+#cd-fill {
+  display: block; height: 100%; width: 100%;
+  background: linear-gradient(90deg, var(--accent), rgba(var(--accent-rgb), .5));
+}
+body[data-mode="idle"] #countdown,
+body[data-mode="ball"] #countdown { display: none; }
 
-/* 悬停竖条时弹出的设置按钮 */
-#chip {
-  position: absolute; right: 14px; top: 50%; transform: translateY(-50%) scale(.9);
-  border-radius: 10px;
-  background: rgba(255, 255, 255, .86);
-  backdrop-filter: blur(16px) saturate(150%);
-  border: 1px solid rgba(255, 255, 255, .8);
-  box-shadow: 0 6px 18px rgba(20, 25, 40, .2);
-  padding: 4px 10px;
-  font-size: 12px;
+/* ---------- 悬停菜单：和内容层同一套锚定 ----------
+   宽度 300 起（< 300 时按钮会被挤成省略号，这正是之前「按钮折叠」的原因）。
+   结构：日期时间 → 四行摘要（天气/热点/计时/上一条）→ 四个入口 → 底部两个胶囊。 */
+#menu {
+  position: absolute;
+  left: calc(var(--fx) * 100%);
+  top: calc(var(--fy) * 100%);
+  translate: calc(var(--fx) * -100%) calc(var(--fy) * -100%);
+  width: var(--menu-w, 300px);
+  height: var(--menu-h, 286px);
+  padding: 12px 13px;
+  box-sizing: border-box;
+  opacity: 0;
+  transform: translateX(8px);
+  transition: opacity calc(100ms * var(--mscale, 1)) linear,
+              transform calc(100ms * var(--mscale, 1)) linear;
+  display: flex; flex-direction: column; gap: 8px;
+}
+body[data-dock="left"] #menu { transform: translateX(-8px); }
+body[data-dock="top"] #menu { transform: translateY(-8px); }
+body[data-dock="bottom"] #menu { transform: translateY(8px); }
+body[data-mode="menu"] #menu {
+  opacity: 1;
+  transform: none;
+  transition: opacity calc(var(--ms) * .55) ease-out calc(var(--ms) * .3),
+              transform calc(var(--ms) * .55) ease-out calc(var(--ms) * .3);
+}
+body[data-mode="idle"] #menu,
+body[data-mode="msg"] #menu,
+body[data-mode="ball"] #menu { pointer-events: none; }
+body[data-mode="menu"] #card { border-radius: clamp(10px, calc(min(var(--w), var(--h)) / 2), 16px); }
+
+.m-head { display: flex; align-items: baseline; gap: 8px; }
+.m-date { font-size: 12px; color: var(--ink-2); flex: 1 1 auto; }
+.m-time { font-size: 15px; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
+
+.m-brief { display: flex; flex-direction: column; gap: 2px; }
+.m-line {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; min-width: 0; padding: 5px 6px;
+  border: 0; border-radius: 8px; background: transparent;
+  color: var(--ink); font-family: inherit; font-size: 12px; text-align: left;
+  cursor: pointer;
+}
+.m-line.static { cursor: default; }
+.m-line:not(.static):hover { background: rgba(127, 127, 127, .12); }
+.m-line .sym { font-size: 13px; color: var(--accent); flex: 0 0 auto; }
+.m-line .m-val {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--ink-2);
+}
+.m-line.static .m-val { color: var(--ink-3); }
+.m-line.static .sym { color: var(--ink-3); }
+
+.m-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 2px; }
+.m-entry {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  height: 58px; border: 0; border-radius: 12px;
+  background: rgba(127, 127, 127, .1); color: var(--ink);
+  font-family: inherit; font-size: 11px; cursor: pointer;
+  transition: background calc(120ms * var(--mscale, 1)) linear, transform calc(120ms * var(--mscale, 1)) linear;
+}
+.m-entry:hover { background: rgba(var(--accent-rgb), .14); }
+.m-entry:active { transform: scale(.96); }
+.m-entry .sym { font-size: 19px; color: var(--accent); line-height: 1; }
+
+.m-foot { display: flex; gap: 6px; margin-top: auto; }
+.m-foot .btn { flex: 1 1 0; min-width: 0; justify-content: center; }
+.m-foot .btn .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 纯图形模式：入口保留图标，底部按钮藏字 */
+body[data-btnmode="icon"] .m-foot .btn .lbl { display: none; }
+
+/* ---------- 临时脏区：贴着卡片外侧的一叠未处理通知 ----------
+   方向跟着贴边走：竖边在卡片上方，贴上边时落在卡片下方（再往上就被屏幕切了）。 */
+#pile {
+  position: absolute;
+  width: var(--msg-w, 336px);
+  /* 横向中心对准卡片中心，纵向上沿对准卡片上沿 */
+  left: calc(var(--ax) + (0.5 - var(--fx)) * var(--w));
+  top: calc(var(--ay) - var(--fy) * var(--h));
+  translate: -50% calc(-100% - 8px);
+  opacity: 0;
+  transform: translateY(10px) scale(.985);
+  transform-origin: 50% 100%;
+  transition: opacity calc(160ms * var(--mscale, 1)) linear,
+              transform calc(200ms * var(--mscale, 1)) var(--spring);
+  pointer-events: none;
+}
+#pile[hidden] { display: none; }
+body[data-dock="top"] #pile {
+  top: calc(var(--ay) + (1 - var(--fy)) * var(--h));
+  translate: -50% 8px;
+  transform-origin: 50% 0;
+}
+body[data-pile="1"][data-mode="menu"] #pile {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+/* 后面两层的"纸边"：同宽卡片逐层上移、缩小，露出的上缘就是堆叠感 */
+.pile-ghost {
+  position: absolute; left: 9px; right: 9px; top: 0; height: 100%;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, .66);
+  border: 1px solid rgba(255, 255, 255, .72);
+  box-shadow: 0 1px 4px rgba(135, 135, 135, .22);
+}
+.pile-ghost.g1 { transform: translateY(-9px) scale(.972); }
+.pile-ghost.g2 { transform: translateY(-17px) scale(.944); background: rgba(255, 255, 255, .54); }
+
+.pile-body {
+  position: relative; z-index: 1;
+  box-sizing: border-box;
+  /* 窗口高度固定，卡片越高留给脏区的空间越少：按卡片上沿算，保证叠加的
+     "纸边"不会被窗口上沿切掉 */
+  max-height: calc(50vh - var(--fy, .5) * var(--h, 142px) - 34px);
+  padding: 9px 10px 6px;
+  border-radius: 14px;
+  background: var(--notif-bg);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, .62);
+  box-shadow: 0 10px 26px rgba(40, 50, 70, .18), inset 0 0 0 1px rgba(255, 255, 255, .2);
+  overflow: hidden;
+}
+body[data-dock="top"] .pile-body {
+  max-height: calc(50vh - (1 - var(--fy, 0)) * var(--h, 142px) - 34px);
+}
+body[data-dock="top"] .pile-ghost.g1 { transform: translateY(9px) scale(.972); }
+body[data-dock="top"] .pile-ghost.g2 { transform: translateY(17px) scale(.944); }
+body.animating .pile-body { backdrop-filter: none; -webkit-backdrop-filter: none; }
+.pile-head { display: flex; align-items: center; gap: 6px; padding: 0 2px 6px; }
+.pile-name { font-size: 11px; color: var(--ink-2); letter-spacing: .3px; }
+.pile-count {
+  font-size: 10px; color: var(--on-accent, #fff); background: var(--accent);
+  border-radius: var(--pill-r); padding: 0 6px; line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.pile-clear {
+  margin-left: auto; border: none; background: transparent;
+  color: var(--accent); font-family: inherit; font-size: 11px;
+  padding: 2px 4px; border-radius: 6px; cursor: pointer;
+}
+.pile-clear:hover { background: rgba(var(--accent-rgb), .1); }
+
+.pile-list { display: flex; flex-direction: column; }
+.pile-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 4px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.pile-item + .pile-item { border-top: 1px solid rgba(0, 0, 0, .06); }
+.pile-item:hover { background: rgba(var(--accent-rgb), .07); }
+.pile-dot {
+  flex: 0 0 26px; width: 26px; height: 26px;
+  border-radius: 8px;
+  background: rgba(var(--accent-rgb), .12);
+  color: var(--accent);
+  display: grid; place-items: center;
+  font-family: 'HarmonyOS Symbol', 'HarmonyOS Sans SC', sans-serif;
+  font-weight: 500; font-size: 14px; line-height: 1;
+}
+.pile-meta { flex: 1 1 auto; min-width: 0; }
+.pile-t {
+  font-size: 12px; color: rgba(0, 0, 0, .82); line-height: 16px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pile-s {
+  font-size: 11px; color: rgba(0, 0, 0, .44); line-height: 15px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pile-time {
+  flex: 0 0 auto; font-size: 10px; color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.pile-x {
+  flex: 0 0 auto;
+  border: none; background: transparent; cursor: pointer;
+  color: rgba(0, 0, 0, .28);
+  font-size: 13px; line-height: 1;
+  padding: 3px 4px; border-radius: 6px;
+}
+.pile-x:hover { background: rgba(0, 0, 0, .06); color: rgba(0, 0, 0, .6); }
+
+/* 可拖动时的光标反馈；消息卡片本身不显示抓手 */
+body[data-drag="on"]:not([data-mode="msg"]) #card { cursor: grab; }
+body.dragging #card { cursor: grabbing; }
+
+/* ========================================================================
+   播放卡片（HarmonyOS 服务卡片 / 实况胶囊版式）
+   顶部 2*2 图文块，中部胶囊进度条，底部圆形播控 + 音量条。
+   所有控件用 transform / width 变化，不触发布局重排。
+   ======================================================================== */
+#player { display: flex; flex-direction: column; gap: 9px; margin-top: 9px; }
+#player[hidden] { display: none; }
+/* 播放器自己承载曲目信息，普通内容行与时间戳让位 */
+body[data-kind="media"] #rows { display: none; }
+body[data-kind="media"] #title { font-size: 14pt; margin-top: 2px; }
+
+.pl-top { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.pl-cover {
+  position: relative;
+  flex: 0 0 54px; width: 54px; height: 54px;
+  border-radius: 16px;
+  background: linear-gradient(145deg, #0A59F7, #4C8BFF 55%, #8FB6FF);
+  box-shadow: 0 5px 16px rgba(10, 89, 247, .28), inset 0 1px 0 rgba(255,255,255,.45);
+  display: grid; place-items: center; color: #fff;
+  overflow: hidden;
+}
+.pl-cover svg { width: 28px; height: 28px; }
+.pl-cover::after {
+  content: ''; position: absolute; width: 54px; height: 54px;
+  border-radius: 16px;
+  background: radial-gradient(70% 60% at 18% 8%, rgba(255,255,255,.45), transparent 70%);
+  pointer-events: none;
+}
+#player.empty .pl-cover { background: linear-gradient(145deg, #aab3c2, #c9d0db); box-shadow: none; }
+
+.pl-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pl-track {
+  font-size: 14pt; font-weight: 700; line-height: 1.3; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pl-artist {
+  font-size: 10.5pt; line-height: 1.3; color: var(--ink-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pl-app {
+  align-self: flex-start; display: inline-flex; align-items: center; gap: 5px;
+  border-radius: var(--pill-r); padding: 1px 8px;
+  background: rgba(var(--accent-rgb), .10); color: var(--accent);
+  font-size: 10px; line-height: 16px; max-width: 100%;
+}
+.pl-app span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-app i {
+  flex: 0 0 6px; width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; opacity: .85;
+}
+#player.empty .pl-app { background: rgba(28,32,39,.08); color: var(--ink-2); }
+
+/* ---------- 可拖拽进度条 ---------- */
+.pl-seek { display: flex; flex-direction: column; gap: 4px; }
+.pl-trackbar {
+  position: relative; height: 6px; border-radius: var(--pill-r);
+  background: rgba(0, 0, 0, .12); cursor: pointer; touch-action: none;
+}
+.pl-fill {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 0;
+  border-radius: var(--pill-r);
+  background: linear-gradient(90deg, var(--accent), rgba(var(--accent-rgb), .72));
+  will-change: width;
+}
+.pl-thumb {
+  position: absolute; top: 50%; left: 0;
+  width: 13px; height: 13px; margin: -6.5px 0 0 -6.5px;
+  border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 6px rgba(10, 30, 70, .35), 0 0 0 2px rgba(var(--accent-rgb), .35);
   opacity: 0; pointer-events: none;
-  transition: opacity .12s linear, transform .12s linear;
-  white-space: nowrap;
+  transition: opacity calc(.12s * var(--mscale, 1)) linear;
+  will-change: transform;
 }
-#chip.show { opacity: 1; pointer-events: auto; transform: translateY(-50%) scale(1); }
+.pl-trackbar:hover .pl-thumb,
+.pl-trackbar.dragging .pl-thumb { opacity: 1; }
+.pl-trackbar.disabled { opacity: .45; cursor: default; }
+.pl-times {
+  display: flex; justify-content: space-between;
+  font-size: 10px; color: var(--ink-2); font-variant-numeric: tabular-nums;
+}
 
-#menu { position: absolute; inset: 0; display: none; padding: 9px 10px; }
-body[data-mode="menu"] #menu { display: block; }
+/* ---------- 播控 + 音量 ---------- */
+.pl-controls { display: flex; align-items: center; gap: 8px; }
+.pl-btn {
+  flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%;
+  border: none; background: rgba(0, 0, 0, .055); color: var(--ink);
+  display: grid; place-items: center; cursor: pointer; padding: 0;
+  transition: background calc(.12s * var(--mscale, 1)) linear,
+              transform calc(.08s * var(--mscale, 1)) linear;
+}
+.pl-btn:hover:not(:disabled) { background: rgba(0, 0, 0, .09); }
+.pl-btn:active:not(:disabled) { transform: scale(.92); }
+.pl-btn:disabled { opacity: .32; cursor: default; }
+.pl-btn svg { width: 18px; height: 18px; fill: currentColor; }
+.pl-main {
+  width: 42px; height: 42px; border: none; color: #fff;
+  background: linear-gradient(155deg, var(--accent), rgba(var(--accent-rgb), .8));
+  box-shadow: 0 5px 15px rgba(var(--accent-rgb), .32);
+}
+.pl-main svg { width: 21px; height: 21px; }
+.pl-main:hover:not(:disabled) { filter: brightness(1.06); background: linear-gradient(155deg, var(--accent), rgba(var(--accent-rgb), .8)); }
 
-.row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); }
-.row:last-child { border-bottom: none; }
-.row label { font-size: 12px; color: var(--ink-2); min-width: 62px; }
-#menu .row label { min-width: 34px; }
-.row .val { font-size: 12px; color: var(--ink); }
+.pl-vol { margin-left: auto; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pl-small { width: 28px; height: 28px; border: none; background: transparent; }
+.pl-small svg { width: 17px; height: 17px; }
+.pl-vbar {
+  position: relative; width: 72px; height: 5px; border-radius: var(--pill-r);
+  background: rgba(0, 0, 0, .12); cursor: pointer; touch-action: none;
+}
+.pl-vfill {
+  position: absolute; left: 0; top: 0; bottom: 0; width: 0;
+  border-radius: var(--pill-r); background: var(--accent); will-change: width;
+}
+.pl-vthumb {
+  position: absolute; top: 50%; left: 0;
+  width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px;
+  border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 5px rgba(10,30,70,.3), 0 0 0 2px rgba(var(--accent-rgb), .3);
+  pointer-events: none; will-change: transform;
+}
+.pl-vbar.disabled { opacity: .4; cursor: default; }
+.pl-vnum {
+  width: 26px; text-align: right; font-size: 10px; color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.pl-hint { font-size: 10px; color: var(--ink-2); line-height: 1.3; min-height: 0; }
+.pl-hint.err { color: var(--warn); }
+.pl-hint:empty { display: none; }
+
+/* 液态深底下：次级按钮与轨道跟随主题，别出现亮白块 */
+body[data-style="liquid"] .pl-btn { background: rgba(255,255,255,.12); color: var(--ink); }
+body[data-style="liquid"] .pl-btn:hover:not(:disabled) { background: rgba(255,255,255,.22); }
+body[data-style="liquid"] .pl-small { background: transparent; }
+body[data-style="liquid"] .pl-trackbar,
+body[data-style="liquid"] .pl-vbar { background: rgba(255,255,255,.18); }
+body[data-style="liquid"] .pl-app { background: rgba(var(--accent-rgb), .22); }
+body[data-style="liquid"] .pl-thumb,
+body[data-style="liquid"] .pl-vthumb { background: #eef3ff; }

@@ -1,10 +1,10 @@
 {
   "name": "nonsense",
-  "version": "0.1.0",
+  "version": "1.2.0",
   "description": "NoSense - 桌面右侧竖条通知助手 (Windows 10 1904+)",
   "main": "main/main.js",
   "author": "NoSense",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "private": true,
   "scripts": {
     "start": "electron .",
@@ -23,10 +23,21 @@
       "main/**/*",
       "preload/**/*",
       "renderer/**/*",
-      "resources/**/*"
+      "resources/**/*",
+      "package.json"
     ],
     "asar": true,
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "asarUnpack": [
+      "resources/fonts/**/*",
+      "resources/ps/**/*",
+      "resources/regions.json"
+    ],
     "win": {
+      "requestedExecutionLevel": "asInvoker",
       "target": [
         {
           "target": "nsis",
@@ -44,12 +55,17 @@
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
     }
   },
   "devDependencies": {
     "electron": "^45.2.1",
     "electron-builder": "^26.18.0"
-  }
+  },
+  "homepage": ""
 }
